@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.2 (2026-12-07)
+
+- PMTextKit (iOS): chrome control buttons are small glass capsules (a tinted fill before
+  iOS 26) with an optional icon (`ChromeControl.symbol`) and a shorter label
+  (`ChromeControl.compactTitle`), a 44 pt touch area around them, and no shortcut glyph.
+- PMTextKit (iOS): the buttons are placed again in the view's layout pass. Placed during a
+  footer's animation they could be measured from estimated layout and sit in the wrong box
+  (after a tall paragraph), or over the box's first line.
+- PMTextKit (iOS): `ProseTextView.endRoom`, extra scroll range after the text.
+  `scrollToSelection` moves the offset itself and reveals the caret's box; text UIKit edits
+  itself is followed by UIKit alone. `revealSelection()` and `clampOffset()` for an app that
+  moves a bottom inset with the keyboard.
+- PMTextKit (iOS): the active box closes when the view gives up first responder, and
+  `onTapBelowContent` reports a tap below the last line of text.
+- PMTextKit (iOS): in an empty paragraph the typing attributes are the paragraph's own, not
+  those of the line the caret came from (typed text, marked text and inline predictions
+  showed in the wrong look).
+- PMTextKit: an empty first line starts under its line spacing, so a box and its checkbox
+  no longer move when the first letter is typed.
+
 ## 0.1.1 (2026-11-23)
 
 - PMTextKit (macOS): a node-selected leaf block (an image, a file card, a rule) draws no text
