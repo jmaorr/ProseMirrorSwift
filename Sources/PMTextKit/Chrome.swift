@@ -132,7 +132,10 @@ extension ProseViewHost {
         let box = region.box
         let origin = hostContainerOrigin
         let padding = container.lineFragmentPadding
-        let top = first.layoutFragmentFrame.minY + firstLine.typographicBounds.minY - box.paddingTop
+        // An empty first line starts under its line spacing (`emptyLineSpacing`): without this
+        // the box was that much taller until the first letter was typed.
+        let lineTop = firstLine.typographicBounds.minY + first.emptyLineSpacing(firstLine)
+        let top = first.layoutFragmentFrame.minY + lineTop - box.paddingTop
         let bottom = last.layoutFragmentFrame.minY + lastLine.typographicBounds.maxY + region.stripHeight + box.paddingBottom
             + box.footer * region.progress
         let width = container.size.width - 2 * padding

@@ -198,6 +198,8 @@ extension ProseTextView: UITextViewDelegate {
             if let prepare = separateUndoStep, !edit.typed || closeHistoryOnNextInput { tr = prepare(tr) }
             // A correction is its own undo step, and so is the typing after it.
             closeHistoryOnNextInput = !edit.typed
+            applyingNativeEdit = true
+            defer { applyingNativeEdit = false }
             dispatch(tr.scrollIntoView())
         } catch {
             CommandErrors.last = error

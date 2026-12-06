@@ -64,7 +64,7 @@ final class BlockLayoutFragment: NSTextLayoutFragment {
         }
         guard let line = textLineFragments.first else { return nil }
         let size = decoration.markerSize
-        let baseline = layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
+        let baseline = layoutFragmentFrame.minY + line.typographicBounds.minY + emptyLineSpacing(line) + line.glyphOrigin.y
         // Between the x-height's middle and the cap height's: next to mixed-case text a marker
         // centred on the x-height alone looks low.
         let font = decoration.font
@@ -103,7 +103,7 @@ final class BlockLayoutFragment: NSTextLayoutFragment {
         }
 
         guard let marker = d.marker, let line = textLineFragments.first else { return }
-        let baseline = frame.minY + line.typographicBounds.minY + line.glyphOrigin.y
+        let baseline = frame.minY + line.typographicBounds.minY + emptyLineSpacing(line) + line.glyphOrigin.y
         let right = left + d.markerRight
         switch marker {
         case .bullet(let depth):
@@ -188,5 +188,18 @@ public enum Checkbox {
 @MainActor protocol FragmentHost: AnyObject {
     func focusAlpha(atString offset: Int) -> CGFloat
     func checkAnimation(atString offset: Int) -> CheckAnimationState?
+}
+
+extension NSTextLayoutFragment {
+    /// How far under its reported top an empty first line really starts. TextKit reports an
+    /// empty line's bounds from above its line spacing, and a line with text from below it:
+    /// anything placed from the line's top or baseline (a box, a checkbox, a bullet) moved by
+    /// the spacing as the first letter was typed.
+    func emptyLineSpacing(_ line: NSTextLineFragment) -> CGFloat {
+        guard line.characterRange.length <= 1, let paragraph = (textElement as? NSTextParagraph)?.attributedString,
+              paragraph.length > 0, paragraph.string.hasPrefix("\n"),
+              let style = paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle else { return 0 }
+        return style.lineSpacing
+    }
 }
 #endif

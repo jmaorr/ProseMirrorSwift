@@ -127,6 +127,8 @@ public struct ChromeBox {
 public struct ChromeControl {
     /// The control's name: what tests and accessibility call it, and its label.
     public var title: String
+    /// A shorter label for small screens (the iOS card's buttons and menu); nil shows `title`.
+    public var compactTitle: String?
     public var symbol: String?
     /// A key glyph shown before the label, dimmed ("↵", "⇥").
     public var shortcut: String?
@@ -135,9 +137,10 @@ public struct ChromeControl {
     public var destructive: Bool
     public var action: (Int) -> Command
 
-    public init(title: String, symbol: String? = nil, shortcut: String? = nil, trailing: Bool = false,
+    public init(title: String, compactTitle: String? = nil, symbol: String? = nil, shortcut: String? = nil, trailing: Bool = false,
                 destructive: Bool = false, action: @escaping (Int) -> Command) {
         self.title = title
+        self.compactTitle = compactTitle
         self.symbol = symbol
         self.shortcut = shortcut
         self.trailing = trailing

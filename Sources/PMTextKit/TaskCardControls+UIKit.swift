@@ -9,6 +9,7 @@ final class CardControlState {
     /// Ticks in flight (the box's spring, the strike-through's sweep).
     let checks = CheckAnimations()
     var animatesChecks = true
+    var animatesReveal = true
     var checkLink: CADisplayLink?
     var lastCheckTick: CFTimeInterval = 0
 
@@ -96,7 +97,7 @@ extension ProseTextView {
 
     /// Frame of the active card's button with this title (its touch target), if shown.
     public func chromeControlFrame(_ title: String) -> CGRect? {
-        chromeControls.buttons.first { !$0.isHidden && $0.accessibilityIdentifier == title }?.frame
+        chromeControls.buttons.first { !$0.isHidden && $0.accessibilityIdentifier == title }?.touchFrame
     }
 
     /// Run a chrome node's control as a button press does: its own undo step.
@@ -139,7 +140,7 @@ extension ProseTextView {
     public func cardMenu(at point: CGPoint) -> UIMenu? {
         guard let pos = cardMenuTarget(at: point), let node = state.doc.nodeAt(pos) else { return nil }
         let actions = renderer.style.controls(for: node).map { control in
-            UIAction(title: control.title, attributes: control.destructive ? .destructive : []) { [weak self] _ in
+            UIAction(title: control.compactTitle ?? control.title, attributes: control.destructive ? .destructive : []) { [weak self] _ in
                 guard let self, let current = self.cardMenuTarget(at: point), current == pos else { return }
                 self.runChromeControl(control, at: pos)
             }

@@ -244,7 +244,7 @@ final class IOSCardControlTests: XCTestCase {
             tv.layoutIfNeeded()
             let card = try XCTUnwrap(tv.chromeFrame(at: try cardPos(tv)))
             for button in tv.chromeControls.buttons where !button.isHidden {
-                let frame = button.frame
+                let frame = button.touchFrame
                 if frame.maxY > card.maxY + 0.5 || frame.minY < card.minY - 0.5 { overflowed = true }
                 let inside = CGPoint(x: frame.midX, y: max(frame.minY, card.minY) + 2)
                 XCTAssertTrue(tv.hitTest(inside, with: nil) === button, "size \(size): the button takes a touch in the card")
@@ -267,10 +267,10 @@ final class IOSCardControlTests: XCTestCase {
         let card = try XCTUnwrap(tv.chromeRect(region))
         let button = try XCTUnwrap(tv.chromeControls.buttons.first)
         XCTAssertTrue(button.isEnabled)
-        XCTAssertGreaterThan(button.frame.maxY, card.maxY + 2, "the button reaches past the card")
-        XCTAssertFalse(tv.hitTest(CGPoint(x: button.frame.midX, y: card.maxY + 1), with: nil) === button,
+        XCTAssertGreaterThan(button.touchFrame.maxY, card.maxY + 2, "the button reaches past the card")
+        XCTAssertFalse(tv.hitTest(CGPoint(x: button.touchFrame.midX, y: card.maxY + 1), with: nil) === button,
                        "the button took a touch below its card")
-        XCTAssertTrue(tv.hitTest(CGPoint(x: button.frame.midX, y: card.maxY - 2), with: nil) === button)
+        XCTAssertTrue(tv.hitTest(CGPoint(x: button.touchFrame.midX, y: card.maxY - 2), with: nil) === button)
     }
 
     // MARK: Card menu

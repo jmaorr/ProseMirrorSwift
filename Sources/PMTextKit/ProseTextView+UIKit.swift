@@ -51,6 +51,8 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         var composed = false
     }
     var nativeEdit: NativeEdit?
+    /// Set while a paragraph UIKit edited is applied as a transaction (`readBack`).
+    var applyingNativeEdit = false
     /// Set while UIKit inserts typed text; the first edit it makes is the typing.
     var insertingTyped = false
     /// A finished composition's change, mapped through changes `onCompositionEnd` applies first.
@@ -213,7 +215,7 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         renderer.chromeProgress = { [chromeState] in chromeState.progress($0) }
         renderer.chromeOpen = { [chromeState] in chromeState.isOpen($0) }
         renderer.runOpen = { [weak self] from, to, edges in self?.isRunOpen(from: from, to: to, opensAtEdges: edges) ?? false }
-        chromeState.setActive(activeChromePos(core.state))
+        chromeState.setActive(activeChromePos(core.state))  // not first responder yet, and not suspended
         chromeState.snap()
         seedStripWidth()
         renderer.update(textStorage, to: core.state.doc, force: true)
@@ -225,6 +227,27 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     public override var undoManager: UndoManager? { historyUndoManager }
+
+    /// Extra scroll range after the text: blank page the note's end can be scrolled up over.
+    /// Added to the content size rather than to an inset or the text container: UIKit's own
+    /// caret following counts a bottom inset as covered, and reveals a container inset whenever
+    /// the caret is on the last line (throwing that line to the top of the screen).
+    public var endRoom: CGFloat = 0 {
+        didSet {
+            guard endRoom != oldValue else { return }
+            super.contentSize = CGSize(width: contentSize.width, height: textHeight + endRoom)
+        }
+    }
+    /// The content's height as UIKit set it, without `endRoom`.
+    private var textHeight: CGFloat = 0
+    public override var contentSize: CGSize {
+        get { super.contentSize }
+        set {
+            // The value written back as read (a width change) already has the room in it.
+            if abs(newValue.height - super.contentSize.height) > 0.5 || textHeight == 0 { textHeight = newValue.height }
+            super.contentSize = CGSize(width: newValue.width, height: textHeight + endRoom)
+        }
+    }
 
     /// Whether a collapsible run shows as text: while the whole selection is in it.
     func isRunOpen(from: Int, to: Int, opensAtEdges: Bool) -> Bool {
@@ -243,6 +266,15 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
             if location > 0, location <= textStorage.length,
                let base = textStorage.attribute(.pmCollapsedRun, at: location - 1, effectiveRange: nil) as? [NSAttributedString.Key: Any] {
                 return base
+            }
+            // In an empty paragraph UIKit keeps the attributes of where the caret came from (the
+            // line above: a card's title, for its new description). Typed text, marked text and
+            // the keyboard's inline predictions would show in that look, with its spacing, until
+            // read back. They take the empty paragraph's own (its line break carries them).
+            let string = textStorage.string as NSString
+            if selectedRange.length == 0, location < string.length, string.character(at: location) == 0x0A,
+               location == 0 || string.character(at: location - 1) == 0x0A {
+                return textStorage.attributes(at: location, effectiveRange: nil)
             }
             return super.typingAttributes
         }
@@ -274,7 +306,7 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
     private func didReplaceState() {
         closeSuggestions()
         chromeState.reset()
-        chromeState.setActive(activeChromePos(state))
+        chromeState.setActive(shownActiveChrome())
         chromeState.snap()
         seedStripWidth()
         syncingSelection = true
@@ -294,7 +326,7 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
                               tr.mapping.map(held.anchor), tr.mapping.map(held.head))
             }
         }
-        let active = activeChromePos(state)
+        let active = shownActiveChrome()
         if active != chromeState.activePos { chromeState.setActive(active) }
         // UIKit moves the selection as the text is replaced; that isn't the user's.
         let wasSyncing = syncingSelection
@@ -308,7 +340,9 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         decorations.setNeedsDisplay()
         layoutChromeControls()
         layoutPillMenus(force: true)
-        if tr.scrolledIntoView || tr.docChanged { scrollToSelection() }
+        // Text UIKit edited itself (typing, a correction) it also keeps in view itself: a
+        // second scroll here, to a slightly different place, fought it on every keystroke.
+        if tr.scrolledIntoView || tr.docChanged, !applyingNativeEdit { scrollToSelection() }
         for suggestion in suggestionControllers { suggestion.stateDidChange(tr, typed: typedText) }
         onChange?(state, tr)
     }
@@ -328,16 +362,81 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         if CommandErrors.errorCount != count, let error = CommandErrors.last { onError?(error) }
     }
 
-    /// Scroll the selection into view once TextKit has laid it out.
+    /// Scroll the selection into view once TextKit has laid it out: the caret, and with it the
+    /// rest of the box it is in (a task card's buttons) when that fits on screen.
     public func scrollToSelection() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, window != nil else { return }
-            if let rect = headRect() {
-                scrollRectToVisible(rect.insetBy(dx: 0, dy: -8), animated: false)
-            } else {
+        DispatchQueue.main.async { [weak self] in self?.revealSelection() }
+    }
+
+    /// `scrollToSelection`, now. Inside a UIKit animation (the keyboard's) the move animates
+    /// with it.
+    public func revealSelection() {
+        do {
+            guard window != nil else { return }
+            // Boxes above may have changed height in the same pass: measure from fresh layout.
+            ensureLayout(around: CGRect(origin: contentOffset, size: bounds.size))
+            guard var rect = headRect()?.insetBy(dx: 0, dy: -8) else {
                 scrollRangeToVisible(selectedRange)
+                return
             }
+            let inset = adjustedContentInset
+            let room = bounds.height - inset.top - inset.bottom
+            if let pos = chromeState.activePos, let region = renderer.chromes.first(where: { $0.pos == pos }) {
+                ensureLayout(for: region)
+                if let box = chromeRect(region) {
+                    // Where the box will end once its footer has opened, and as far under it
+                    // as UIKit's own caret following shows when the next letter is typed (the
+                    // container's bottom inset and a little more): stopping short of that, the
+                    // first keystroke moved the note again.
+                    // On a short screen, the box alone; shorter still, only the caret.
+                    let end = box.maxY + region.box.footer * (1 - region.progress)
+                    for bottom in [end + textContainerInset.bottom + 16, end + 8] where bottom > rect.maxY && bottom - rect.minY <= room {
+                        rect.size.height = bottom - rect.minY
+                        break
+                    }
+                }
+            }
+            revealVertically(rect)
         }
+    }
+
+    /// Bring the offset back inside the scroll range (after a bottom inset shrank). Inside a
+    /// UIKit animation it animates, where UIKit's own correction on the next layout jumps.
+    public func clampOffset() {
+        let inset = adjustedContentInset
+        let maxY = max(-inset.top, contentSize.height + inset.bottom - bounds.height)
+        if contentOffset.y > maxY { setContentOffset(CGPoint(x: contentOffset.x, y: maxY), animated: false) }
+    }
+
+    /// Scroll just far enough that `rect` (content coordinates) is between the top and bottom
+    /// insets (bars and the keyboard). UIKit's `scrollRectToVisible` on a text view doesn't
+    /// count the bottom inset, and leaves the caret behind a bar floating over the keyboard.
+    func revealVertically(_ rect: CGRect) {
+        let inset = adjustedContentInset
+        let top = contentOffset.y + inset.top, bottom = contentOffset.y + bounds.height - inset.bottom
+        var y = contentOffset.y
+        if rect.maxY > bottom { y += rect.maxY - bottom }
+        if rect.minY < top + (y - contentOffset.y) { y = rect.minY - inset.top }
+        let maxY = max(-inset.top, contentSize.height + inset.bottom - bounds.height)
+        y = min(max(y, -inset.top), maxY)
+        guard abs(y - contentOffset.y) > 0.5 else { return }
+        let target = CGPoint(x: contentOffset.x, y: y)
+        // Glide there, as UIKit's own caret following does: an instant jump reads as a snap.
+        // Inside another animation (the keyboard's) the move joins that one instead.
+        guard animatesReveal, window != nil, UIView.inheritedAnimationDuration == 0, !prefersReducedMotion() else {
+            setContentOffset(target, animated: false)
+            return
+        }
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+            self.setContentOffset(target, animated: false)
+        }
+    }
+
+    /// Animate scrolling the selection into view (off in tests that check where it ends up
+    /// mid-animation).
+    public var animatesReveal: Bool {
+        get { cardControlState.animatesReveal }
+        set { cardControlState.animatesReveal = newValue }
     }
 
     /// Caret rect at the selection head, in view (content) coordinates, after laying it out.
@@ -408,7 +507,9 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
                           contentHeight: contentSize.height)
         if subviews.first !== decorations { sendSubviewToBack(decorations) }
         syncStripWidth()
+        inLayoutSubviews = true
         layoutChromeControls()
+        inLayoutSubviews = false
         layoutPillMenus()
     }
 
@@ -520,6 +621,35 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
     /// the caret or brought up the keyboard.
     private lazy var markerTapGate = MarkerTapGate(self)
 
+    /// Set while `layoutSubviews` places the chrome controls (after TextKit's viewport layout).
+    var inLayoutSubviews = false
+    /// Set when the view gives up first responder: no card shows as active until it is back.
+    var chromeSuspended = false
+    /// The tap below the note's last line (internal for tests).
+    lazy var belowTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(belowTapped(_:)))
+        tap.delegate = belowTapGate
+        return tap
+    }()
+    private lazy var belowTapGate = BelowTapGate(self)
+
+    /// Takes only touches below the note's last line, where UIKit's own taps wait for it.
+    private final class BelowTapGate: NSObject, UIGestureRecognizerDelegate {
+        weak var view: ProseTextView?
+        init(_ view: ProseTextView) { self.view = view }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            MainActor.assumeIsolated {
+                guard let view, view.onTapBelowContent != nil, view.isEditable else { return false }
+                return view.isBelowContent(touch.location(in: view))
+            }
+        }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other.view === recognizer.view && other is UITapGestureRecognizer
+        }
+    }
+
     private final class MarkerTapGate: NSObject, UIGestureRecognizerDelegate {
         weak var view: ProseTextView?
         init(_ view: ProseTextView) { self.view = view }
@@ -546,11 +676,68 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         }
     }
 
-    /// Losing focus closes an open suggestion menu, as on macOS.
+    /// Losing focus closes an open suggestion menu, as on macOS, and the caret's card: with
+    /// the keyboard away there is no caret, and a card left open with its buttons read as
+    /// still being edited.
     public override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
-        if ok { closeSuggestions() }
+        if ok {
+            closeSuggestions()
+            chromeSuspended = true
+            refreshActiveChrome()
+        }
         return ok
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok, chromeSuspended {
+            chromeSuspended = false
+            refreshActiveChrome()
+        }
+        return ok
+    }
+
+    /// The chrome node shown as active: the selection's, unless the view gave up editing.
+    func shownActiveChrome() -> Int? { chromeSuspended ? nil : activeChromePos(state) }
+
+    /// Open or close the active node's chrome after a change of focus (no transaction).
+    private func refreshActiveChrome() {
+        let active = shownActiveChrome()
+        guard active != chromeState.activePos else { return }
+        chromeState.setActive(active)
+        if markedTextRange == nil {
+            syncingSelection = true
+            renderer.refreshChrome(textStorage)
+            syncingSelection = false
+            if renderer.refreshChangedText { syncSelectionToView() }
+        }
+        startChromeAnimation()
+        decorations.setNeedsDisplay()
+        layoutChromeControls()
+    }
+
+    // MARK: Taps below the note
+
+    /// A tap below the last line of text. Return true to take it (a note ending in a card
+    /// list or a table adds a line to type on, where UIKit would put the caret back in the
+    /// last card); false places the caret at the note's end.
+    public var onTapBelowContent: (() -> Bool)? {
+        didSet { if belowTap.view == nil, window != nil { addGestureRecognizer(belowTap) } }
+    }
+
+    /// Whether `point` (content coordinates) is below the note's last line.
+    func isBelowContent(_ point: CGPoint) -> Bool {
+        guard let last = lastDecorationAnchor() else { return false }
+        return point.y > last.maxY + hostContainerOrigin.y
+    }
+
+    @objc func belowTapped(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended, isEditable else { return }
+        _ = becomeFirstResponder()
+        if onTapBelowContent?() != true {
+            dispatch(state.tr.setSelection(Selection.atEnd(state.doc)).scrollIntoView())
+        }
     }
 
     public override func didMoveToWindow() {
@@ -558,6 +745,7 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         if window == nil { closeSuggestions() }
         if markerTap.view == nil { addGestureRecognizer(markerTap) }
         if pillTap.view == nil { addGestureRecognizer(pillTap) }
+        if onTapBelowContent != nil, belowTap.view == nil { addGestureRecognizer(belowTap) }
         installCardGestures()
     }
 
