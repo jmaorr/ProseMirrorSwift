@@ -342,7 +342,9 @@ public final class ProseTextView: UITextView, EditorView, EditorCoreObserver, NS
         layoutPillMenus(force: true)
         // Text UIKit edited itself (typing, a correction) it also keeps in view itself: a
         // second scroll here, to a slightly different place, fought it on every keystroke.
-        if tr.scrolledIntoView || tr.docChanged, !applyingNativeEdit { scrollToSelection() }
+        // Nor for a change made away from the caret (a task ticked, another device's edit):
+        // that would take the reader from what they were looking at.
+        if tr.followsSelection, !applyingNativeEdit { scrollToSelection() }
         for suggestion in suggestionControllers { suggestion.stateDidChange(tr, typed: typedText) }
         onChange?(state, tr)
     }

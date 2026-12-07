@@ -399,7 +399,9 @@ public final class ProseTextView: NSTextView, EditorView, EditorCoreObserver, NS
             DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.refreshPillHover() } }
         }
         needsDisplay = true
-        if tr.scrolledIntoView || tr.docChanged { scrollToSelection() }
+        // Not for a change made away from the caret (a task ticked, another device's edit):
+        // that would take the reader from what they were looking at.
+        if tr.followsSelection { scrollToSelection() }
         for suggestion in suggestionControllers { suggestion.stateDidChange(tr, typed: typedText) }
         onChange?(state, tr)
     }

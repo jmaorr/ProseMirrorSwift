@@ -51,6 +51,8 @@ public final class EditorCore {
         for (key, value) in trs[0].allMeta { _ = combined.setMeta(key, value) }
         _ = combined.setSelection(after.selection.map(combined.doc, Mapping()))
         if trs.contains(where: \.scrolledIntoView) { _ = combined.scrollIntoView() }
+        // Setting the final selection above says nothing about whether the caret was changed.
+        _ = combined.setMeta(Transaction.followsSelectionMeta, trs.contains(where: \.followsSelection))
         return combined
     }
 
@@ -63,5 +65,35 @@ public final class EditorCore {
     private func notify(_ tr: Transaction?) {
         for observer in observers.compactMap(\.value) { observer.coreDidUpdate(self, tr) }
         onChange?(state, tr)
+    }
+}
+
+extension Transaction {
+    /// On a transaction combined from several: whether any of them `followsSelection`.
+    static let followsSelectionMeta = "pmtextkit$followsSelection"
+
+    /// Whether a view should bring the selection into view after this transaction: it asks to
+    /// (`scrollIntoView`), or it is the user's own change at the selection (typing, a paste, a
+    /// command that moves the caret).
+    ///
+    /// Not a change made somewhere else, which leaves the reader where they are: a task ticked
+    /// away from the caret, an attribute an app sets on a block, another device's edit (those
+    /// stay off the undo history, `addToHistory` false).
+    var followsSelection: Bool {
+        if let decided = getMeta(Self.followsSelectionMeta) as? Bool { return decided }
+        if scrolledIntoView { return true }
+        guard docChanged, (getMeta("addToHistory") as? Bool) != false else { return false }
+        if selectionSet { return true }
+        // A step that replaced the text at the selection's head, in the final document.
+        let head = selection.head
+        for (index, map) in mapping.maps.enumerated() {
+            let rest = mapping.slice(index + 1)
+            var touched = false
+            map.forEach { _, _, from, to in
+                if rest.map(from, assoc: -1) <= head, head <= rest.map(to, assoc: 1) { touched = true }
+            }
+            if touched { return true }
+        }
+        return false
     }
 }
