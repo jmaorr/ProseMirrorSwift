@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3 (2026-12-07)
+
+- PMTextKit: the view scrolls to the selection only after a change made at it: a
+  transaction that asks to (`scrollIntoView`), sets the selection, or replaces the text at
+  its head. A change made elsewhere (a task ticked away from the caret, an attribute an app
+  sets on a block) leaves the reader where they are, and a change kept off the undo history
+  (`addToHistory` false: another device's edit, an app's update) never scrolls. Before, any
+  change to the document did.
+
 ## 0.1.2 (2026-12-07)
 
 - PMTextKit (iOS): chrome control buttons are small glass capsules (a tinted fill before
